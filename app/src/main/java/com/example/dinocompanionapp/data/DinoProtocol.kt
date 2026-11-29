@@ -39,4 +39,7 @@ object DinoProtocol {
     const val PANZA_TOGGLE   = "PANZA|TOGGLE"   // por si el firmware lo usa
     const val PANZA_RESPONSE = "PANZA|"         // broadcast de estado PANZA|0 / PANZA|1
 
+    // --- TIEMPO ---
+    const val TIME = "TIME|"
+
 }

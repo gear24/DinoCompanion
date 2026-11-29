@@ -29,7 +29,13 @@ import com.example.dinocompanionapp.managers.DinoModeManager
 import com.example.dinocompanionapp.managers.DinoSceneManager
 //
 import com.example.dinocompanionapp.repository.DinoRepository
+import java.util.TimeZone
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.isActive
+
+
+
 /**
  *
  * 📌 MÉTODOS EN DinoColorsViewModel (Módulo de UI/Colors):
@@ -135,6 +141,10 @@ class DinoViewModel(application: Application) : AndroidViewModel(application) {
     )
         private set
 
+
+    // --- Tiempo
+    private var timeSyncJob: Job? = null
+
     // --- ESTADOS DE MODESSCREEN ---
 
     var animState by mutableStateOf(modoActual != 0)
@@ -226,11 +236,39 @@ class DinoViewModel(application: Application) : AndroidViewModel(application) {
             snapshotFlow { bluetoothManager.state }
                 .distinctUntilChanged()
                 .collect { state ->
-                    if (state != BtState.CONNECTED) {
+                    if (state == BtState.CONNECTED) {
+                        iniciarSincronizacionTiempo()
+                    } else {
+                        detenerSincronizacionTiempo()
                         batteryManager.clearBattery()
                     }
                 }
         }
+    }
+
+    private fun iniciarSincronizacionTiempo() {
+        detenerSincronizacionTiempo()
+        timeSyncJob = viewModelScope.launch {
+            while (isActive) {
+                try {
+                    val epochUtc = System.currentTimeMillis() / 1000L
+                    val offsetSeconds = TimeZone.getDefault()
+                        .getOffset(System.currentTimeMillis()) / 1000L
+                    val epochLocal = epochUtc + offsetSeconds
+
+                    bluetoothManager.send(DinoProtocol.TIME + epochLocal)
+                    Log.d("DINO_TIME", "TIME|$epochLocal")
+                } catch (e: Exception) {
+                    Log.e("DINO_TIME", "Error enviando TIME: ${e.message}")
+                }
+                delay(10_000L)
+            }
+        }
+    }
+
+    private fun detenerSincronizacionTiempo() {
+        timeSyncJob?.cancel()
+        timeSyncJob = null
     }
 
     private fun procesarMensaje(mensaje: String) {
