@@ -33,8 +33,10 @@ import java.util.TimeZone
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.isActive
-
-
+import android.bluetooth.BluetoothA2dp
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothProfile
 
 /**
  *
@@ -156,8 +158,14 @@ class DinoViewModel(application: Application) : AndroidViewModel(application) {
 
     var dinoInfo by mutableStateOf(DinoInfo())
         private set
-
+    // Fix 2: control de duración enviada por track
+    private var ultimaDuracionEnviada: Long = -1L
     val musicManager = MusicManager()
+    private var heartbeatJob: Job? = null
+    private var estaReproduciendo = false
+    private var ultimoEstado: String = ""
+    private val appNameCache = mutableMapOf<String, String>()
+    private var ultimoTituloEnviado: String = ""
     private val volumeManager = VolumeManager(appContext)
 
     // --- ESTADO PANZA (global) ---
@@ -215,11 +223,102 @@ class DinoViewModel(application: Application) : AndroidViewModel(application) {
         bluetoothManager.onConnectionLost = {
             animState = false
             batteryManager.clearBattery()
-
+            detenerHeartbeat()
         }
     }
 
 
+// --- ESTADO DE MÚSICA ---
+
+    private fun estadoActual(): String {
+        val media = mediaState
+        if (media.title.isBlank()) return DinoProtocol.ESTADO_STOPPED
+        return if (media.isPlaying) DinoProtocol.ESTADO_PLAYING
+        else DinoProtocol.ESTADO_PAUSED
+    }
+
+    private fun getAppName(pkg: String): String {
+        if (pkg.isBlank()) return ""
+        appNameCache[pkg]?.let { return it }
+        return try {
+            val pm = appContext.packageManager
+            @Suppress("DEPRECATION")
+            val info = pm.getApplicationInfo(pkg, 0)
+            val label = pm.getApplicationLabel(info).toString()
+            appNameCache[pkg] = label
+            label
+        } catch (e: Exception) {
+            appNameCache[pkg] = pkg  // cachea el fallback también
+            pkg
+        }
+    }
+
+    private fun formatearMs(ms: Long): String {
+        val totalSeg = ms / 1000
+        return String.format("%02d:%02d", totalSeg / 60, totalSeg % 60)
+    }
+
+    fun enviarEstadoMusica(prioridad: Boolean = false) {
+        if (bluetoothManager.state != BtState.CONNECTED) return
+
+        val media = mediaState
+        val estado = estadoActual()
+
+        // Sin media: solo enviar UNA VEZ en la transición (no en cada heartbeat)
+        if (estado == DinoProtocol.ESTADO_STOPPED) {
+            if (ultimoEstado != DinoProtocol.ESTADO_STOPPED) {
+                ultimoEstado = DinoProtocol.ESTADO_STOPPED
+                val cmd = "${DinoProtocol.MUSIC_SONG}|||00:00|00:00|||" +
+                        "${DinoProtocol.ESTADO_STOPPED}|0|0"
+                Log.d("DINO_SONG", "→ $cmd (stopped)")
+                viewModelScope.launch { bluetoothManager.send(cmd) }
+            }
+            return
+        }
+
+        val app = media.appName.ifBlank { getAppName(media.packageName) }
+        val cmd = buildString {
+            append(DinoProtocol.MUSIC_SONG)
+            append(media.title)
+            append('|').append(media.artist)
+            append('|').append(formatearMs(media.position))
+            append('|').append(formatearMs(media.duration))
+            append('|').append(media.packageName)
+            append('|').append(app)
+            append('|').append(estado)
+            append('|').append(media.position)
+            append('|').append(media.duration)
+        }
+
+        if (prioridad) Log.d("DINO_SONG", "→ $cmd [prioridad]")
+        viewModelScope.launch { bluetoothManager.send(cmd) }
+        ultimoEstado = estado
+        ultimoTituloEnviado = media.title
+        if (media.duration > 0) ultimaDuracionEnviada = media.duration
+    }
+
+// --- HEARTBEAT 2s ---
+
+    private fun iniciarHeartbeat() {
+        detenerHeartbeat()
+        heartbeatJob = viewModelScope.launch {
+            while (isActive) {
+                // Bug B' + C: leer del sistema, no del cache.
+                // Si la duración llegó tarde o un callback se perdió,
+                // este refresh lo corrige dentro de 2s.
+                mediaSessionManager.refreshMediaState()?.let { fresh ->
+                    mediaState = fresh
+                }
+                enviarEstadoMusica(prioridad = false)
+                delay(2_000L)
+            }
+        }
+    }
+
+    private fun detenerHeartbeat() {
+        heartbeatJob?.cancel()
+        heartbeatJob = null
+    }
     private fun configurarBateria() {
         batteryManager.onBatteryChanged = { battery ->
             bateria = battery.porcentaje
@@ -238,8 +337,10 @@ class DinoViewModel(application: Application) : AndroidViewModel(application) {
                 .collect { state ->
                     if (state == BtState.CONNECTED) {
                         iniciarSincronizacionTiempo()
+                        iniciarHeartbeat()          // ← NUEVO
                     } else {
                         detenerSincronizacionTiempo()
+                        detenerHeartbeat()          // ← NUEVO
                         batteryManager.clearBattery()
                     }
                 }
@@ -291,36 +392,16 @@ class DinoViewModel(application: Application) : AndroidViewModel(application) {
             }
             return
         }
-        // PANZA|0 / PANZA|1  → broadcast de estado del firmware
-// PANZA|ON / |OFF / |TOGGLE → eco de comandos; ignorar
-        if (mensaje.startsWith(DinoProtocol.PANZA_RESPONSE)) {
-            val payload = mensaje
-                .removePrefix(DinoProtocol.PANZA_RESPONSE)
-                .trim()
-            when (payload) {
-                "0" -> {
-                    panzaOn = false
-                    repository.savePanzaOn(false)
-                }
-                "1" -> {
-                    panzaOn = true
-                    repository.savePanzaOn(true)
-                }
-                else -> {
-                    // ON / OFF / TOGGLE → eco del propio comando, no hacer nada
-                }
-            }
-            return
-        }
 
         when {
             mensaje.contains("HELLO") ||
                     mensaje.startsWith(DinoProtocol.HELLO_RESPONSE) -> {
-
                 Log.d("DINO_ESP32", "Firmware iniciado: $mensaje")
 
                 viewModelScope.launch {
                     bluetoothManager.send(DinoProtocol.BATTERY)
+                    enviarEstadoMusica(prioridad = true)
+
                 }
             }
 
@@ -335,6 +416,12 @@ class DinoViewModel(application: Application) : AndroidViewModel(application) {
             mensaje.startsWith(DinoProtocol.ERROR) -> {
                 Log.e("DINO_ESP32", mensaje)
             }
+
+            mensaje.startsWith(DinoProtocol.GET_SONG) -> {
+                Log.d("DINO_ESP32", "GET_SONG recibido")
+                enviarEstadoMusica(prioridad = true)
+            }
+
 
             else -> {
                 Log.d("DINO_ESP32", mensaje)
@@ -482,31 +569,99 @@ class DinoViewModel(application: Application) : AndroidViewModel(application) {
         return String.format("%02d:%02d", minutos, segundos)
     }
 
+
+
+    // Fix 1 + Fix 4: llamar desde HomeScreen ON_RESUME
+    fun onAppForeground() {
+        forzarA2DPConnect()
+        if (bluetoothManager.state == BtState.CONNECTED) {
+            enviarEstadoMusica(prioridad = true)
+        }
+    }
+
+    // Fix 4: forzar conexión A2DP (equivale a "Usar para multimedia" en ajustes BT)
+    // BluetoothA2dp.connect(BluetoothDevice) is @hide in AOSP.
+    // Reflection is the only way to invoke it from app code without
+    // BLUETOOTH_PRIVILEGED. Do not replace with a direct call.
+    fun forzarA2DPConnect() {
+        if (!hasBtPermission()) return
+
+        val adapter = BluetoothAdapter.getDefaultAdapter() ?: return
+        if (!adapter.isEnabled) return
+
+        try {
+            val device = adapter.bondedDevices.firstOrNull {
+                it.name == dinoName || it.name == "Dino"
+            } ?: run {
+                Log.d("DINO_A2DP", "No paired device para '$dinoName'")
+                return
+            }
+
+            adapter.getProfileProxy(
+                appContext,
+                object : BluetoothProfile.ServiceListener {
+                    override fun onServiceConnected(profile: Int, proxy: BluetoothProfile) {
+                        if (profile != BluetoothProfile.A2DP) return
+                        try {
+                            val a2dp = proxy as BluetoothA2dp
+                            val connectMethod = BluetoothA2dp::class.java.getDeclaredMethod(
+                                "connect",
+                                BluetoothDevice::class.java
+                            )
+                            connectMethod.isAccessible = true
+                            val r = connectMethod.invoke(a2dp, device) as Boolean
+                            Log.d("DINO_A2DP", "connect(${device.name}) = $r")
+                        } catch (e: SecurityException) {
+                            Log.e("DINO_A2DP", "Sin permiso: ${e.message}")
+                        } catch (e: Exception) {
+                            Log.e("DINO_A2DP", "Error al forzar conexión A2DP: ${e.message}")
+                        }
+
+                        // Cerrar el proxy 3s después (el connect es async)
+                        viewModelScope.launch {
+                            delay(3000L)
+                            try {
+                                adapter.closeProfileProxy(BluetoothProfile.A2DP, proxy)
+                            } catch (_: Exception) {}
+                        }
+                    }
+                    override fun onServiceDisconnected(profile: Int) {}
+                },
+                BluetoothProfile.A2DP
+            )
+        } catch (e: SecurityException) {
+            Log.e("DINO_A2DP", "Permission denied: ${e.message}")
+        }
+    }
+
     private fun configurarMediaSession() {
         musicManager.onSongChanged = { media ->
-            viewModelScope.launch {
-                val duracionReloj = media.duration.formatAsTime()
-                val posicionReloj = media.position.formatAsTime()
-                val fuenteApp = media.packageName
-
-                bluetoothManager.send(
-                    DinoProtocol.MUSIC_SONG + "${media.title}|${media.artist}|$posicionReloj|$duracionReloj|$fuenteApp")
-            }
+            Log.d("DINO_SONG", "Track cambió: ${media.title}")
+            enviarEstadoMusica(prioridad = true)
         }
 
         musicManager.onPlaybackChanged = { playing ->
-            viewModelScope.launch {
-                if (playing) {
-                    bluetoothManager.send(DinoProtocol.MUSIC_PLAY)
-                } else {
-                    bluetoothManager.send(DinoProtocol.MUSIC_PAUSE)
-                }
-            }
+            estaReproduciendo = playing
+            Log.d("DINO_SONG", "Playback: $playing")
+            enviarEstadoMusica(prioridad = true)
         }
 
         mediaSessionManager.onMediaChanged = { media ->
             mediaState = media
             musicManager.update(media)
+
+            // Fix 2: duration tardía
+            if (media.duration > 0 &&
+                media.title.isNotBlank() &&
+                media.duration != ultimaDuracionEnviada
+            ) {
+                ultimaDuracionEnviada = media.duration
+                enviarEstadoMusica(prioridad = true)
+            }
+            // Cambio de track (título distinto al último enviado)
+            else if (media.title != ultimoTituloEnviado) {
+                enviarEstadoMusica(prioridad = true)
+            }
         }
 
         mediaSessionManager.start()

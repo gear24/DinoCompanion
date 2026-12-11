@@ -42,4 +42,13 @@ object DinoProtocol {
     // --- TIEMPO ---
     const val TIME = "TIME|"
 
+    // --- ESTADOS DE REPRODUCCIÓN ---
+    const val ESTADO_PLAYING = "playing"
+    const val ESTADO_PAUSED  = "paused"
+    const val ESTADO_STOPPED = "stopped"
+    const val GET_SONG = "GET_SONG|"
+    // --- SONG extendido (documentación) ---
+// SONG|titulo|artista|pos|dur|pkg|app|estado|posMs|durMs
+
+
 }

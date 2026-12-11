@@ -84,9 +84,9 @@ fun HomeScreen(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 audioPermission = viewModel.hasAudioPermission()
+                viewModel.onAppForeground()          // ← Fix 1 + Fix 4
                 val powerManager =
                     context.getSystemService(Context.POWER_SERVICE) as PowerManager
-
                 batteryOptimization =
                     powerManager.isIgnoringBatteryOptimizations(
                         context.packageName
