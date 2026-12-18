@@ -6,10 +6,6 @@ import androidx.core.content.edit
 import com.example.dinocompanionapp.data.Escena
 import com.example.dinocompanionapp.data.EfectoEscena
 
-
-
-
-
 class DinoRepository(context: Context) {
 
     private val prefs = context.getSharedPreferences(
@@ -316,6 +312,14 @@ class DinoRepository(context: Context) {
         prefs.edit {
             putBoolean("panza_on", enabled)
         }
+    }
+
+    // --- SERVICIO EN BACKGROUND ---
+    fun getStopOnTaskRemoved(): Boolean =
+        prefs.getBoolean("stop_on_task_removed", false)
+
+    fun saveStopOnTaskRemoved(enabled: Boolean) {
+        prefs.edit { putBoolean("stop_on_task_removed", enabled) }
     }
 
 

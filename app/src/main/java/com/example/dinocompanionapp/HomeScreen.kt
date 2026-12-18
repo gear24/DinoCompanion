@@ -49,7 +49,9 @@ import com.example.dinocompanionapp.ui.theme.Pink
 import com.example.dinocompanionapp.viewmodel.DinoViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.material3.Switch
 
 @Composable
 fun HomeScreen(
@@ -296,6 +298,27 @@ fun HomeScreen(
         if (mensaje.isNotBlank()) {
             Spacer(Modifier.height(24.dp))
             Text(mensaje, color = Color.White)
+        }
+
+        Spacer(Modifier.height(16.dp))
+        DinoCard {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Detener al cerrar app", color = Dark)
+                    Text(
+                        "Si lo swipeás desde recientes, la conexión se detiene",
+                        color = Dark,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+                Switch(
+                    checked = viewModel.stopOnTaskRemoved,
+                    onCheckedChange = { viewModel.actualizarStopOnTaskRemoved(it) }
+                )
+            }
         }
     }
 }
